@@ -6,8 +6,21 @@ from PIL import Image, ImageTk
 import threading
 import time
 import subprocess
+import os
+import sys
+
+# Make stdout UTF-8 so prints don't crash on Windows' cp1252 console.
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+except (AttributeError, ValueError):
+    pass
 
 SERVER_URL = "https://<yourserver>"
+
+# Shared secret for the teacher-only endpoints. Must match the server's
+# TEACHER_API_KEY. Read from the environment so it isn't hard-coded in source.
+API_KEY = os.environ.get("TEACHER_API_KEY", "")
+AUTH_HEADERS = {"X-API-Key": API_KEY}
 
 
 class TeacherClient:
@@ -71,6 +84,7 @@ class TeacherClient:
             resp = requests.post(
                 f"{SERVER_URL}/start_attendance",
                 json={"teacher": teacher_name, "bssid": bssid},
+                headers=AUTH_HEADERS,
                 timeout=5
             )
             data = resp.json()
@@ -84,6 +98,8 @@ class TeacherClient:
                 # start QR refresh thread
                 self.qr_thread = threading.Thread(target=self.refresh_qr_loop, daemon=True)
                 self.qr_thread.start()
+            else:
+                messagebox.showerror("Error", data.get("message", "Failed to start attendance."))
         except Exception as e:
             messagebox.showerror("Error", f"Failed to start: {e}")
 
@@ -91,12 +107,12 @@ class TeacherClient:
         """Keep refreshing QR token every 7 seconds."""
         while self.running:
             try:
-                resp = requests.get(f"{SERVER_URL}/get_token", timeout=5)
+                resp = requests.get(f"{SERVER_URL}/get_token", headers=AUTH_HEADERS, timeout=5)
                 data = resp.json()
                 if data.get("status") == "success":
                     token = data["token"]
                     self.current_token = token
-                    self.root.after(0, lambda: self.show_qr(token))  # safe UI update
+                    self.root.after(0, lambda t=token: self.show_qr(t))  # safe UI update
             except:
                 pass
             time.sleep(7)
@@ -109,20 +125,26 @@ class TeacherClient:
 
     def stop_attendance(self):
         """Stop attendance session on server."""
+        final_roster = []
         try:
-            requests.post(f"{SERVER_URL}/stop_attendance", timeout=5)
+            resp = requests.post(f"{SERVER_URL}/stop_attendance", headers=AUTH_HEADERS, timeout=5)
+            final_roster = resp.json().get("attendance", [])
         except:
             pass
         self.running = False
         self.qr_label.config(image="")
         self.start_btn.config(state=tk.NORMAL)
         self.stop_btn.config(state=tk.DISABLED)
+        # Show the final roster the server returned, so the record isn't lost
+        # the moment the session is cleared.
         self.attendance_listbox.delete(0, tk.END)
+        for roll in final_roster:
+            self.attendance_listbox.insert(tk.END, roll)
 
     def view_attendance(self):
         """Fetch and display attendance list."""
         try:
-            resp = requests.get(f"{SERVER_URL}/attendance_list", timeout=5)
+            resp = requests.get(f"{SERVER_URL}/attendance_list", headers=AUTH_HEADERS, timeout=5)
             data = resp.json()
             students = data.get("attendance", [])
 
